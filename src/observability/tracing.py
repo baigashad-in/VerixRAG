@@ -162,6 +162,10 @@ class Trace:
     def set(self, **attrs):
         self.attrs.update(attrs)
 
+    def elapsed_ms(self) -> float:
+        """Milliseconds since this trace started."""
+        return round((time.perf_counter() - self._t0) * 1000, 1)
+
     def add_tokens(self, prompt: int = 0, completion: int = 0):
         self.tokens["prompt"] += int(prompt or 0)
         self.tokens["completion"] += int(completion or 0)

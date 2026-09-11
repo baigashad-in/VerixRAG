@@ -150,6 +150,17 @@ def report(traces: list[dict], slowest: int):
         print(f"Tokens per answered request: mean {sum(tokens) // len(tokens)}, "
               f"total {sum(tokens)}")
 
+    ttft = {k: [t["attrs"][k] for t in chats if t.get("attrs", {}).get(k) is not None]
+            for k in ("ttft_ms", "first_chunk_ms", "request_ttft_ms")}
+    if ttft["ttft_ms"]:
+        print("Time to first answer token (ms, LLM_STREAM_TTFT on):")
+        for key, label in (("ttft_ms", "model, answer token"), ("first_chunk_ms", "model, any chunk"),
+                           ("request_ttft_ms", "request start")):
+            st = latency_stats(ttft[key])
+            if st["n"]:
+                print(f"  {label:<22} n={st['n']:<5} p50 {st['p50']}  p95 {st['p95']}  "
+                      f"max {st['max']}")
+
     fallbacks = classifier_fallbacks(chats)
     if fallbacks["llm_calls"]:
         reasons = ", ".join(f"{k}: {v}" for k, v in fallbacks["reasons"].most_common())

@@ -12,6 +12,7 @@ import os
 import threading
 import time
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from litellm import completion
 from src.observability.tracing import current_trace, span
 
@@ -22,6 +23,33 @@ def _is_rate_limit(exc: Exception) -> bool:
     text = str(exc).lower()
     return "rate" in text or "429" in text or "quota" in text
 
+def _collect_stream(chunks, started: float) -> SimpleNamespace:
+    """Join a streamed completion into a response-like object with timings.
+
+    ttft_ms: call start to the first answer token; first_chunk_ms: to any
+    chunk (reasoning models stream reasoning first); request_ttft_ms: trace
+    start to the first answer token, what a streaming client would wait.
+    """
+    parts, usage, ttft, first_chunk, request_ttft = [], None, None, None, None
+    for chunk in chunks:
+        now = time.perf_counter()
+        if first_chunk is None:
+            first_chunk = (now - started) * 1000
+        usage = getattr(chunk, "usage", None) or usage
+        for choice in getattr(chunk, "choices", None) or []:
+            text = getattr(getattr(choice, "delta", None), "content", None)
+            if text:
+                if ttft is None:
+                    ttft = (now - started) * 1000
+                    trace = current_trace()
+                    request_ttft = trace.elapsed_ms() if trace is not None else None
+                parts.append(text)
+    message = SimpleNamespace(content="".join(parts))
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message)], usage=usage,
+        ttft_ms=round(ttft, 1) if ttft is not None else None,
+        first_chunk_ms=round(first_chunk, 1) if first_chunk is not None else None,
+        request_ttft_ms=request_ttft)
 
 def _retry_after(exc: Exception, default: float) -> float:
     """Seconds the provider asked us to wait (header or message), capped at 30."""
@@ -83,8 +111,24 @@ class RAGGenerator:
     _key_lock = threading.Lock()
     _key_counter = 0
     
-    def __init__(self, model: str = "groq/openai/gpt-oss-120b"):
+    def __init__(self, model: str = "groq/openai/gpt-oss-120b", stream: bool | None = None):
         self.model = model
+        self.stream = stream               # None = LLM_STREAM_TTFT setting, read per call
+
+    def _streaming(self) -> bool:
+        if self.stream is not None:
+            return self.stream
+        from src.config import get_settings
+        return get_settings().llm_stream_ttft
+
+    def _complete(self, messages: list, **kwargs):
+        """One LLM call; when streaming, joins the chunks and records TTFT."""
+        if not self._streaming():
+            return completion(model=self.model, messages=messages, temperature=0.0, **kwargs)
+        started = time.perf_counter()
+        chunks = completion(model=self.model, messages=messages, temperature=0.0, stream=True,
+                            stream_options={"include_usage": True}, **kwargs)
+        return _collect_stream(chunks, started)
 
     def _sanitize_query(self, query: str) -> str:
         """Basic prompt injection mitigation."""
@@ -287,14 +331,13 @@ class RAGGenerator:
         """
         keys = self._keys()
         if not keys:
-            return completion(model=self.model, messages=messages, temperature=0.0)
+            return self._complete(messages)
         offset = self._next_key_offset()
         attempts = len(keys) * max_rounds
         for attempt in range(attempts):
             index = (offset + attempt) % len(keys)
             try:
-                return completion(model=self.model, messages=messages,
-                                  temperature=0.0, api_key=keys[index])
+                return self._complete(messages, api_key=keys[index])
             except Exception as exc:
                 if not _is_rate_limit(exc) or attempt == attempts - 1:
                     raise
@@ -344,10 +387,17 @@ class RAGGenerator:
             response = self._call_with_swap(messages)
             usage = self._usage(response)
             attrs.update(usage)
+            timings = {}
+            if isinstance(response, SimpleNamespace):          # streamed (see _complete)
+                timings = {k: getattr(response, k, None) for k in ("ttft_ms", "first_chunk_ms",
+                           "request_ttft_ms") if getattr(response, k, None) is not None}
+            attrs.update(timings)
         trace = current_trace()
         if trace is not None:
             trace.add_tokens(usage.get("prompt_tokens", 0),
                              usage.get("completion_tokens", 0))
+            if timings:
+                trace.set(**timings)
 
         answer = (response.choices[0].message.content or "").translate(_TYPOGRAPHY).strip()
         answer = re.sub(r"\[(\d+)\]", r"[Source \1]", answer)

@@ -80,6 +80,7 @@ class Settings:
     trace_buffer_size: int         # traces kept in memory for /api/traces
     trace_log_path: str            # JSONL sink ('' disables)
     trace_tracemalloc: bool        # per-request Python heap peak (adds overhead)
+    llm_stream_ttft: bool          # stream the LLM answer internally to record time to first token
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -118,6 +119,7 @@ def get_settings() -> Settings:
             trace_buffer_size=_int("TRACE_BUFFER_SIZE", 500),
             trace_log_path=os.getenv("TRACE_LOG_PATH", "experiments/traces.jsonl"),
             trace_tracemalloc=_bool("TRACE_TRACEMALLOC", False),
+            llm_stream_ttft=_bool("LLM_STREAM_TTFT", False),
         )
     return _settings
 
