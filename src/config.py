@@ -81,6 +81,7 @@ class Settings:
     trace_log_path: str            # JSONL sink ('' disables)
     trace_tracemalloc: bool        # per-request Python heap peak (adds overhead)
     llm_stream_ttft: bool          # stream the LLM answer internally to record time to first token
+    llm_reasoning_effort: str      # answer model reasoning effort: low, medium, high ('' = provider default)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -120,6 +121,7 @@ def get_settings() -> Settings:
             trace_log_path=os.getenv("TRACE_LOG_PATH", "experiments/traces.jsonl"),
             trace_tracemalloc=_bool("TRACE_TRACEMALLOC", False),
             llm_stream_ttft=_bool("LLM_STREAM_TTFT", False),
+            llm_reasoning_effort=os.getenv("LLM_REASONING_EFFORT", "").strip().lower(),
         )
     return _settings
 

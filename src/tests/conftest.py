@@ -38,6 +38,7 @@ TEST_DEFAULTS = {
     "DOMAINS_CONFIG": "config/domains.json",
     "CONTEXTUAL_CHUNKS": "false",
     "LLM_STREAM_TTFT": "false",
+    "LLM_REASONING_EFFORT": "",
     "DEDUP_ENABLED": "true", 
     "DEDUP_COSINE": "0.95", 
     "DEDUP_JACCARD": "0.85",

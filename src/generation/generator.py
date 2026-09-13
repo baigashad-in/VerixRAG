@@ -23,6 +23,8 @@ def _is_rate_limit(exc: Exception) -> bool:
     text = str(exc).lower()
     return "rate" in text or "429" in text or "quota" in text
 
+REASONING_EFFORTS = ("low", "medium", "high")
+
 def _collect_stream(chunks, started: float) -> SimpleNamespace:
     """Join a streamed completion into a response-like object with timings.
 
@@ -121,8 +123,20 @@ class RAGGenerator:
         from src.config import get_settings
         return get_settings().llm_stream_ttft
 
+    @staticmethod
+    def _reasoning_effort() -> str | None:
+        """LLM_REASONING_EFFORT, or None to leave the provider default."""
+        from src.config import get_settings
+        effort = get_settings().llm_reasoning_effort
+        if effort and effort not in REASONING_EFFORTS:
+            raise ValueError(f"LLM_REASONING_EFFORT must be one of {REASONING_EFFORTS} or empty")
+        return effort or None
+
     def _complete(self, messages: list, **kwargs):
         """One LLM call; when streaming, joins the chunks and records TTFT."""
+        effort = self._reasoning_effort()
+        if effort:
+            kwargs["reasoning_effort"] = effort
         if not self._streaming():
             return completion(model=self.model, messages=messages, temperature=0.0, **kwargs)
         started = time.perf_counter()
@@ -382,8 +396,8 @@ class RAGGenerator:
                 }
             ]
         
-        with span("generation.llm", model=self.model,
-                  context_chars=len(context)) as attrs:
+        with span("generation.llm", model=self.model, context_chars=len(context),
+                  reasoning_effort=self._reasoning_effort() or "default") as attrs:
             response = self._call_with_swap(messages)
             usage = self._usage(response)
             attrs.update(usage)
