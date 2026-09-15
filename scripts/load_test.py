@@ -71,10 +71,12 @@ def ask(base: str, api_key: str, query: str, use_cache: bool, call=None) -> dict
             "decision": decision(result), "trace_id": result.get("trace_id")}
 
 
-def run_phase(base, api_key, queries, use_cache, delay, concurrency, call=None) -> list[dict]:
+def run_phase(base, api_key, queries, use_cache, delay, concurrency, call=None,
+              max_errors: int = 0) -> list[dict]:
+    """Ask each query; sequential runs stop after max_errors errors in a row (0 = never)."""
     caches = use_cache if isinstance(use_cache, list) else [use_cache] * len(queries)
     if concurrency <= 1:
-        rows = []
+        rows, in_a_row = [], 0
         for i, (q, c) in enumerate(zip(queries, caches)):
             if i and delay:
                 time.sleep(delay)
@@ -82,6 +84,12 @@ def run_phase(base, api_key, queries, use_cache, delay, concurrency, call=None) 
             r = rows[-1]
             print(f"[{i + 1}/{len(queries)}] {r.get('decision', r.get('error')):<12} "
                   f"{r.get('client_ms', 0):>8.0f} ms  {q[:60]}", flush=True)
+            in_a_row = in_a_row + 1 if r.get("error") else 0
+            if max_errors and in_a_row >= max_errors:
+                print(f"\nStopped: {in_a_row} errors in a row (last: {r['error']}). HTTP 429 here "
+                      f"usually means the LLM provider's limit is used up; trace_report shows "
+                      f"which one.", flush=True)
+                break
         return rows
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         return list(pool.map(lambda qc: ask(base, api_key, qc[0], qc[1], call), zip(queries, caches)))
@@ -113,6 +121,8 @@ def main(argv=None) -> int:
     parser.add_argument("--cached", type=int, default=25, help="questions repeated as cache hits")
     parser.add_argument("--delay", type=float, default=0.0, help="seconds between requests")
     parser.add_argument("--concurrency", type=int, default=1)
+    parser.add_argument("--max-errors", type=int, default=5,
+                        help="stop after this many errors in a row (sequential runs; 0 = never)")
     parser.add_argument("--label", default="default")
     parser.add_argument("--output-dir", default="experiments")
     args = parser.parse_args(argv)
@@ -129,12 +139,17 @@ def main(argv=None) -> int:
     t0 = time.perf_counter()
     # Fresh: cache off, except the questions repeated later, which must be stored first
     fresh = run_phase(args.base_url, api_key, questions,
-                      [q in set(cached) for q in questions], args.delay, args.concurrency)
+                      [q in set(cached) for q in questions], args.delay, args.concurrency,
+                      max_errors=args.max_errors)
     fresh_s = time.perf_counter() - t0
-    hits = run_phase(args.base_url, api_key, cached, True, args.delay, args.concurrency)
+    stopped = len(fresh) < len(questions)
+    hits = [] if stopped else run_phase(args.base_url, api_key, cached, True, args.delay,
+                                        args.concurrency, max_errors=args.max_errors)
+    stopped = stopped or len(hits) < len(cached)
 
     report = {"label": args.label, "started_at": since, "seed": args.seed,
               "concurrency": args.concurrency, "delay_s": args.delay,
+              "stopped_early": stopped, "not_run": len(questions) + len(cached) - len(fresh) - len(hits),
               "fresh": {**summarize(fresh, "fresh"), "wall_s": round(fresh_s, 1)},
               "cached": summarize(hits, "cache_hit"), "rows": fresh + hits}
     for name in ("fresh", "cached"):
@@ -143,6 +158,9 @@ def main(argv=None) -> int:
               f"decisions {s['decisions']}, not timed {s['unexpected']}")
         print(f"  client {s['client_ms']}\n  server {s['server_ms']}")
     print(f"  tokens per answered request: {report['fresh']['tokens_per_answer']}")
+    if stopped:
+        print(f"\nINCOMPLETE: stopped early, {report['not_run']} requests not run. "
+              f"Do not compare these numbers with a full run.")
 
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -151,7 +169,7 @@ def main(argv=None) -> int:
     print(f"\nSaved: {path}")
     print(f"Per-stage breakdown of these requests (run on the host):\n"
           f"  docker compose exec -T api python -m scripts.trace_report --since {since}")
-    return 1 if report["fresh"]["errors"] or report["cached"]["errors"] else 0
+    return 1 if stopped or report["fresh"]["errors"] or report["cached"]["errors"] else 0
 
 
 if __name__ == "__main__":

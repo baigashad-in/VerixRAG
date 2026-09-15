@@ -86,3 +86,42 @@ def test_missing_api_key_is_an_error(monkeypatch):
     monkeypatch.delenv("API_KEY", raising=False)
     with pytest.raises(SystemExit):
         load_test.main(["--limit", "1"])
+
+def test_stops_after_errors_in_a_row_and_skips_cache_phase(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("API_KEY", "test")
+    calls = []
+
+    def limited(base, api_key, body):
+        calls.append(body["query"])
+        if len(calls) > 2:                               # daily limit used up after 2 answers
+            raise urllib.error.HTTPError(base, 429, "limit", {}, None)
+        return {"answer": "a", "perf": {"total_ms": 900.0, "tokens": {"total": 1500}}}
+    monkeypatch.setattr(load_test, "_call", limited)
+    out = tmp_path / "out"
+    code = load_test.main(["--dataset", write_eval(tmp_path), "--limit", "6", "--cached", "2",
+                           "--max-errors", "3", "--output-dir", str(out)])
+    report = json.loads(next(out.glob("load_test_default_*.json")).read_text())
+    assert code == 1 and len(calls) == 5                 # 2 answered + 3 errors, then stop
+    assert report["stopped_early"] is True and report["not_run"] == 3
+    assert report["fresh"]["errors"] == 3 and report["cached"]["requests"] == 0
+    out_text = capsys.readouterr().out
+    assert "Stopped: 3 errors in a row (last: HTTP 429)" in out_text and "INCOMPLETE" in out_text
+
+
+def test_max_errors_zero_never_stops(monkeypatch):
+    def always_429(base, api_key, body):
+        raise urllib.error.HTTPError(base, 429, "limit", {}, None)
+    rows = load_test.run_phase("http://x", "k", ["a", "b", "c", "d"], False, 0, 1, always_429,
+                               max_errors=0)
+    assert len(rows) == 4 and all(r["error"] == "HTTP 429" for r in rows)
+
+
+def test_errors_must_be_in_a_row(monkeypatch):
+    answers = iter([429, 200, 429, 200, 429])
+
+    def mixed(base, api_key, body):
+        if next(answers) == 429:
+            raise urllib.error.HTTPError(base, 429, "limit", {}, None)
+        return {"answer": "a"}
+    rows = load_test.run_phase("http://x", "k", list("abcde"), False, 0, 1, mixed, max_errors=2)
+    assert len(rows) == 5
