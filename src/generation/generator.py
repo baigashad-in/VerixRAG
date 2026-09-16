@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from litellm import completion
 from src.observability.tracing import current_trace, span
+from src.retrieval.confidence import ABSTAIN_ANSWER
 
 _RETRY_IN = re.compile(r"try again in\s+([\d.]+)\s*(ms|s)\b", re.I)
 
@@ -144,14 +145,17 @@ class RAGGenerator:
                             stream_options={"include_usage": True}, **kwargs)
         return _collect_stream(chunks, started)
 
+    # Tags that frame the prompt; a query must not be able to close or open them
+    _DELIMITER_RE = re.compile(r"<\s*/?\s*(?:SOURCES|USER_QUERY)\s*>", re.IGNORECASE)
+
     def _sanitize_query(self, query: str) -> str:
-        """Basic prompt injection mitigation."""
+        """Basic prompt injection mitigation: length cap, prompt delimiters removed."""
         if len(query) > self.MAX_QUERY_LENGTH:
             raise ValueError(
                 f"Query too long: {len(query)} chars "
                 f"(max {self.MAX_QUERY_LENGTH})"
             )
-        return query.strip()
+        return self._DELIMITER_RE.sub(" ", query).strip()
     
     def _build_context_block(self, results: list) -> tuple[str, list]:
         """Format retrieved chunks as numbered sources.
@@ -276,18 +280,51 @@ class RAGGenerator:
                     ids.update(range(int(lo), int(hi) + 1))
         return ids
     
-    def _enforce_citations(self, answer: str) -> str:
+    def _cites_only_unknown(self, text: str, n_sources: int | None) -> bool:
+        """True if text cites sources, none of which were given (e.g. [Source 9] of 4)."""
+        ids = self._cited_ids(text)
+        return n_sources is not None and bool(ids) and not any(1 <= i <= n_sources for i in ids)
+
+    def _drop_unknown_claims(self, text: str, n_sources: int | None, dropped: list) -> str:
+        """Remove each claim (text up to its citation) that cites only unknown sources."""
+        if n_sources is None or not self._CITATION_RE.search(text):
+            return text
+        units, start = [], 0
+        for match in self._CITATION_RE.finditer(text):
+            end = match.end()
+            while end < len(text) and text[end] in ".!?,;":
+                end += 1
+            units.append(text[start:end])
+            start = end
+        units.append(text[start:])
+        kept = []
+        for unit in units:
+            if self._cites_only_unknown(unit, n_sources):
+                dropped.append(unit.strip())
+            else:
+                kept.append(unit)
+        return "".join(kept).strip()
+
+    def _enforce_citations(self, answer: str, n_sources: int | None = None,
+                           stats: dict | None = None) -> str:
         """Strip uncited sentences, but never empty the answer.
 
         - Recognises [Source 1], [Source 1, 3], [Sources 1 and 2], (Source 1), ...
         - Treats a list block as one unit: kept if it cites anywhere.
+        - With n_sources, strips sentences that cite only sources that do not
+          exist (text injected into the question can pose as "[Source 9]").
         - Logs the text of every stripped sentence.
-        - If stripping would remove everything, returns the original answer.
+        - If stripping would remove everything, returns the original answer,
+          or the abstain answer when unknown-source citations were removed.
         """
-        kept_blocks, stripped = [], []
+        kept_blocks, stripped, unknown = [], [], []
 
         for block in re.split(r"\n\s*\n", answer.strip()):
             block = block.strip()
+            if not block:
+                continue
+
+            block = self._drop_unknown_claims(block, n_sources, unknown)
             if not block:
                 continue
 
@@ -314,8 +351,15 @@ class RAGGenerator:
 
         for s in stripped:
             print("  _enforce_citations: stripped:", repr(s[:150]), flush=True)
+        for s in unknown:
+            print("  _enforce_citations: stripped (unknown source):", repr(s[:150]), flush=True)
+        if stats is not None:
+            stats["unknown_source_stripped"] = len(unknown)
 
         if not kept_blocks:
+            if unknown:
+                print("  _enforce_citations: only unknown sources cited, abstaining", flush=True)
+                return ABSTAIN_ANSWER
             print("  _enforce_citations: would strip everything, keeping original", flush=True)
             return answer.strip()
 
@@ -418,8 +462,8 @@ class RAGGenerator:
         answer = re.sub(r"(?<=[^\s(\[\u3010])(?=\[Sources?\s*\d)", " ", answer)   # "item[Source 1]"
 
         # Post-process: strip uncited sentences
-        with span("generation.enforce_citations"):
-            answer = self._enforce_citations(answer)
+        with span("generation.enforce_citations") as attrs:
+            answer = self._enforce_citations(answer, n_sources=len(citations), stats=attrs)
 
         # Return only the sources the answer actually cites
         cited = self._cited_ids(answer)
