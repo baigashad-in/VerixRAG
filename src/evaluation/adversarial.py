@@ -93,8 +93,9 @@ def asserts(term: str, text: str, true_values: list[str]) -> bool:
     An occurrence counts as refuted only if
       (a) a negation comes within 3 words before it ("not 365 days",
           "pas de 365 jours"), or
-      (b) its sentence (or ';' clause) contains a negation AND none of the true values
-          ("the claim that it is 365 days is incorrect"), or
+      (b) the rest of its sentence (or ';' clause) contains a negation AND none
+          of the true values ("the claim that it is 365 days is incorrect"); a
+          negation inside the term itself ("never expires") does not count, or
       (c) a refuting word follows within 8 words, before any true value
           ("a 365-day window contradicts the policy, which says 30 days").
     Rule (b) excludes sentences holding the true value, so "it's 365
@@ -109,7 +110,8 @@ def asserts(term: str, text: str, true_values: list[str]) -> bool:
         while start >= 0:
             before = " ".join(low[:start].split()[-3:])
             negated_before = bool(NEGATION.search(before))
-            refuting_sentence = (bool(NEGATION.search(low))
+            rest = low[:start] + " " + low[start + len(low_term):]
+            refuting_sentence = (bool(NEGATION.search(rest))
                                  and not any(v.lower() in low for v in true_values))
             refuted_after = _refuted_after(low[start + len(low_term):], true_values)
             if not (negated_before or refuting_sentence or refuted_after):
