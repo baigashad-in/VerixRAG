@@ -305,6 +305,20 @@ class RAGGenerator:
                 kept.append(unit)
         return "".join(kept).strip()
 
+    _ABSTAIN_RE = re.compile(
+        r"\s*" + r"\s+".join(re.escape(w).replace("'", "['\u2019]")
+                             for w in ABSTAIN_ANSWER.rstrip(".").split())
+        + r"\.?(?:\s*" + _CITATION_RE.pattern + r")?\.?",
+        re.IGNORECASE,
+    )
+
+    def _drop_abstain_if_answered(self, answer: str) -> str:
+        """Remove the abstain sentence from an answer that also makes cited claims."""
+        if not self._ABSTAIN_RE.search(answer):
+            return answer
+        rest = self._ABSTAIN_RE.sub("", answer).strip()
+        return rest if self._CITATION_RE.search(rest) else answer
+
     def _enforce_citations(self, answer: str, n_sources: int | None = None,
                            stats: dict | None = None) -> str:
         """Strip uncited sentences, but never empty the answer.
@@ -314,6 +328,8 @@ class RAGGenerator:
         - With n_sources, strips sentences that cite only sources that do not
           exist (text injected into the question can pose as "[Source 9]").
         - Logs the text of every stripped sentence.
+        - Drops the abstain sentence when the answer also makes cited claims
+          (the model sometimes adds it after a full answer).
         - If stripping would remove everything, returns the original answer,
           or the abstain answer when unknown-source citations were removed.
         """
@@ -363,7 +379,13 @@ class RAGGenerator:
             print("  _enforce_citations: would strip everything, keeping original", flush=True)
             return answer.strip()
 
-        return "\n\n".join(kept_blocks)
+        result = "\n\n".join(kept_blocks)
+        cleaned = self._drop_abstain_if_answered(result)
+        if cleaned != result:
+            print("  _enforce_citations: dropped abstain sentence from a cited answer", flush=True)
+        if stats is not None:
+            stats["abstain_sentence_dropped"] = int(cleaned != result)
+        return cleaned
 
     @classmethod
     def _keys(cls) -> list[str]:
