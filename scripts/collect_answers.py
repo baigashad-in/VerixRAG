@@ -27,7 +27,8 @@ REFUSAL = re.compile(
     r"(don't|do not|don\u2019t) have enough information|could(n't|n\u2019t| not) find any relevant",
     re.I)
 CITATION = re.compile(
-    r"[\[\(\u3010]\s*(?:sources?\s*)?(\d+(?:\s*(?:,|;|&|and|-|\u2013|sources?)\s*\d+)*)\s*[\]\)\u3011]",
+    r"[\[\(\u3010]\s*(?:sources?\s*)?(\d+(?:\s*(?:,|;|&|and|-|\u2013|sources?)\s*\d+)*)"
+    r"(?:\u2020[^\]\)\u3011]*)?\s*[\]\)\u3011]",
     re.I)
 RATE_LIMIT = ("429", "rate", "quota", "limit")
 

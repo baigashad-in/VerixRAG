@@ -267,6 +267,30 @@ class RAGGenerator:
         re.IGNORECASE,
     )
     _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+", re.MULTILINE)
+    # Bare [1], CJK brackets and gpt-oss line references ([1 dagger L4-L5]) -> [Source 1]
+    _BARE_CITATION_RE = re.compile(r"[\[\u3010](\d+)(?:\u2020[^\]\u3011]*)?[\]\u3011]")
+    _SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+(?![\[\(\u3010]\s*[Ss]ource)")
+    _NEVER_ENDS_RE = re.compile(r"\b(?:e\.g|i\.e|vs|approx|incl|mr|mrs|ms|dr)\.$", re.IGNORECASE)
+    _MAY_END_RE = re.compile(r"(?:\b(?:[A-Za-z]\.){2,}|\betc\.)$")
+
+    @classmethod
+    def _normalise_citations(cls, answer: str) -> str:
+        """Rewrite bare and line-reference citations as [Source N], spaced from the text."""
+        answer = cls._BARE_CITATION_RE.sub(r"[Source \1]", answer)
+        return re.sub(r"(?<=[^\s(\[\u3010])(?=\[Sources?\s*\d)", " ", answer)   # "item[Source 1]"
+
+    @classmethod
+    def _split_sentences(cls, block: str) -> list[str]:
+        """Split on sentence ends, but not after abbreviations such as U.S. or e.g."""
+        parts: list[str] = []
+        for part in cls._SENTENCE_END_RE.split(block):
+            prev = parts[-1] if parts else ""
+            if prev and (cls._NEVER_ENDS_RE.search(prev)
+                         or (cls._MAY_END_RE.search(prev) and part[:1].islower())):
+                parts[-1] = f"{prev} {part}"
+            else:
+                parts.append(part)
+        return parts
 
     @classmethod
     def _cited_ids(cls, answer: str) -> set[int]:
@@ -324,6 +348,7 @@ class RAGGenerator:
         """Strip uncited sentences, but never empty the answer.
 
         - Recognises [Source 1], [Source 1, 3], [Sources 1 and 2], (Source 1), ...
+        - Does not split sentences after abbreviations ("U.S. territories").
         - Treats a list block as one unit: kept if it cites anywhere.
         - With n_sources, strips sentences that cite only sources that do not
           exist (text injected into the question can pose as "[Source 9]").
@@ -352,7 +377,7 @@ class RAGGenerator:
                 continue
 
             kept = []
-            for part in re.split(r"(?<=[.!?])\s+(?![\[\(\u3010]\s*[Ss]ource)", block):
+            for part in self._split_sentences(block):
                 part = part.strip()
                 if not part:
                     continue
@@ -480,8 +505,7 @@ class RAGGenerator:
                 trace.set(**timings)
 
         answer = (response.choices[0].message.content or "").translate(_TYPOGRAPHY).strip()
-        answer = re.sub(r"\[(\d+)\]", r"[Source \1]", answer)
-        answer = re.sub(r"(?<=[^\s(\[\u3010])(?=\[Sources?\s*\d)", " ", answer)   # "item[Source 1]"
+        answer = self._normalise_citations(answer)
 
         # Post-process: strip uncited sentences
         with span("generation.enforce_citations") as attrs:

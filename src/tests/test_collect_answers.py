@@ -55,6 +55,7 @@ def test_cited_ids_cover_common_formats():
     text = "A [Source 1]. B [Sources 2 and 4]. C (Source 3). D [1][5]. E [Source 6-8]."
     assert cited_ids(text) == [1, 2, 3, 4, 5, 6, 7, 8]
     assert cited_ids("No citations here.") == []
+    assert cited_ids("Old format [1\u2020L4-L5][4\u2020L1-L4].") == [1, 4]
 
 
 def test_contexts_keep_full_text_and_numbering():
