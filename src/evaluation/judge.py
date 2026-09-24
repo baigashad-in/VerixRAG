@@ -13,7 +13,7 @@ import time
 
 from src.generation.generator import RAGGenerator
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"   # v2: a citation after a full stop no longer merges two sentences
 
 GAP_RE = re.compile(
     r"\b(?:documents?|sources?|polic(?:y|ies)|handbook|guide|guidance|documentation|manual|"
@@ -26,6 +26,7 @@ GAP_RE = re.compile(
     r"|(?:don't|do not|don\u2019t) have enough information",
     re.IGNORECASE)
 CITATION_MARK = re.compile(r"\s*\[Sources?\s*[^\]]*\]")
+CITE_AFTER_STOP = re.compile(r"([.!?])((?:\s*\[Sources?\s*[^\]]*\])+)")
 CLAUSE_RE = re.compile(r"(;\s+|,\s+(?:and|but|so)\s+)")
 MIN_WORDS = 3
 
@@ -89,6 +90,8 @@ def _split_gaps(sentence: str) -> list[tuple[str, bool]]:
 def extract_claims(answer: str) -> tuple[list[dict], list[str]]:
     """Split an answer into claims (text without citation marks, cited ids) and gap statements."""
     text = RAGGenerator._normalise_citations(answer)
+    # "...hour. [Source 1] Next..." -> "...hour [Source 1]. Next..." so the sentences split
+    text = CITE_AFTER_STOP.sub(lambda m: f" {m.group(2).strip()}{m.group(1)}", text)
     claims, gaps = [], []
     for block in re.split(r"\n\s*\n|\n(?=\s*(?:[-*\u2022]|\d+[.)])\s)", text.strip()):
         for sentence in RAGGenerator._split_sentences(block.strip()):

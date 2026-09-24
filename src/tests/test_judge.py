@@ -57,6 +57,13 @@ def test_short_fragments_are_skipped_and_line_references_normalised():
     assert claims[0]["cited"] == [1]
 
 
+def test_citation_after_full_stop_does_not_merge_sentences():
+    claims, _ = extract_claims("Retries happen 5 times. [Source 1] After that the hook is disabled.")
+    assert [c["text"] for c in claims] == ["Retries happen 5 times.",
+                                           "After that the hook is disabled."]
+    assert [c["cited"] for c in claims] == [[1], []]
+
+
 def test_prompt_numbers_claims_and_sources():
     claims, _ = extract_claims("Store credit never expires [Source 1].")
     prompt = build_prompt("Does credit expire?", CONTEXTS, claims)
